@@ -11,7 +11,8 @@
 # What it does, in order:
 #   1. Serialises itself with flock (no two installs can race).
 #   2. Takes a timestamped backup of the CURRENT live crontab before
-#      touching anything, and prunes old backups beyond the keep limit.
+#      touching anything (skipped on a first install, when there is no
+#      crontab to back up), and prunes old backups beyond the keep limit.
 #   3. Refuses to install a new crontab with fewer than a configurable
 #      percentage of the current line count, unless --force-shrink is
 #      passed. This is the guard that would have caught the incident above
@@ -30,8 +31,10 @@
 #   safe-crontab <new-crontab-file> [--force-shrink]
 #
 # Exit codes: 0 success, 1 refused (shrink guard / syntax / usage), 2
-# internal error after backup (should not happen; the backup taken in step 2
-# is always safe to restore from with `crontab <backup-file>`).
+# internal error after the backup step (should not happen; whenever there
+# was a crontab before the run, the backup taken in step 2 is safe to
+# restore from with `crontab <backup-file>`; on a true first install no
+# backup exists and there is nothing to restore).
 #
 # Configuration (environment variables, all optional):
 #   SAFE_CRONTAB_DIR                Base directory for backups and the log.

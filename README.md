@@ -33,8 +33,10 @@ Running `safe-crontab <file>` performs five steps, in order:
 1. **Lock.** The whole operation is serialised with `flock`, so two installs
    started at the same time cannot race each other.
 2. **Backup.** The current live crontab is backed up to a timestamped file
-   before anything else happens. Old backups beyond a configurable count are
-   pruned afterwards, oldest first.
+   before anything else happens. On a true first install (no existing
+   crontab for the user) there is nothing to back up, so no backup file is
+   written. Old backups beyond a configurable count are pruned afterwards,
+   oldest first.
 3. **Shrink guard.** If the new file has fewer lines than a configurable
    percentage of the current crontab's line count, the install is refused.
    This is the exact check that would have caught the incident above: a
@@ -60,10 +62,12 @@ Running `safe-crontab <file>` performs five steps, in order:
    at this point (see below).
 
 If step 3 or 4 rejects the install, the live crontab is left completely
-untouched and the backup taken in step 2 is available for reference. If the
-`crontab` command itself fails during install (step 5), the script exits
-with a distinct error code and prints the exact command to restore from the
-just-taken backup.
+untouched and, whenever there was a crontab before the run, the backup taken
+in step 2 is available for reference. If the `crontab` command itself fails
+during install (step 5), the script exits with a distinct error code; when a
+backup was taken it prints the exact command to restore from it, and on a
+true first install (no prior crontab, so no backup) it says so plainly,
+since there is nothing to restore to.
 
 ### Verification is advisory, not a guarantee
 
@@ -154,7 +158,7 @@ the time the hook runs).
 |------|--------------------------------------------------------------------------|
 | `0`  | Success.                                                                 |
 | `1`  | Refused: bad usage, missing file, shrink guard tripped, or a syntax check failure. Nothing was installed. |
-| `2`  | Internal error after the backup was taken (the `crontab` install command itself failed). The live crontab state is uncertain; restore from the backup path printed in the error message. |
+| `2`  | Internal error after the backup step (the `crontab` install command itself failed). The live crontab state is uncertain. When there was a crontab before the run, restore from the backup path printed in the error message; on a true first install no backup exists and there is nothing to restore. |
 
 ## Requirements
 
