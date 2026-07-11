@@ -44,8 +44,11 @@
 #                                    current line count. Default: 80
 #   SAFE_CRONTAB_LOCK                Lock file path. Default:
 #                                    /tmp/safe-crontab.lock
-#   SAFE_CRONTAB_POST_INSTALL_HOOK   Optional executable run after a
-#                                    successful install (see README).
+#   SAFE_CRONTAB_LOG_FILE            Log file path. Default:
+#                                    $SAFE_CRONTAB_DIR/safe-crontab.log
+#   SAFE_CRONTAB_POST_INSTALL_HOOK   Optional command run via `bash -c` after
+#                                    a successful install; may contain
+#                                    arguments (see README).
 #
 # See README.md for the full write-up.
 # =============================================================================
@@ -54,7 +57,7 @@ set -euo pipefail
 
 SAFE_CRONTAB_DIR="${SAFE_CRONTAB_DIR:-$HOME/.safe-crontab}"
 BACKUP_DIR="$SAFE_CRONTAB_DIR/backups"
-LOG_FILE="$SAFE_CRONTAB_DIR/safe-crontab.log"
+LOG_FILE="${SAFE_CRONTAB_LOG_FILE:-$SAFE_CRONTAB_DIR/safe-crontab.log}"
 LOCK_FILE="${SAFE_CRONTAB_LOCK:-/tmp/safe-crontab.lock}"
 KEEP_BACKUPS="${SAFE_CRONTAB_KEEP:-50}"
 SHRINK_THRESHOLD_PCT="${SAFE_CRONTAB_SHRINK_PCT:-80}"
@@ -62,7 +65,9 @@ POST_INSTALL_HOOK="${SAFE_CRONTAB_POST_INSTALL_HOOK:-}"
 
 # Created up front, before any logging happens, so that even a usage error
 # on a brand-new SAFE_CRONTAB_DIR (never run before) has somewhere to log to.
-mkdir -p "$BACKUP_DIR"
+# The log file's directory is created too: SAFE_CRONTAB_LOG_FILE may point
+# somewhere outside SAFE_CRONTAB_DIR entirely.
+mkdir -p "$BACKUP_DIR" "$(dirname "$LOG_FILE")"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -263,15 +268,16 @@ rm -f "$READBACK_FILE"
 log_success "Crontab installed: $NEW_LINES lines, hash $INSTALLED_HASH"
 
 # --- Step 6: optional post-install hook --------------------------------------
+# The hook value is executed via `bash -c`, so it may be a bare executable
+# path or a full command line with arguments. The install has already
+# succeeded by this point, so a failing hook (including a nonexistent
+# command, which bash -c reports as exit 127) is a warning, never a
+# rollback and never a non-zero exit for safe-crontab itself.
 if [ -n "$POST_INSTALL_HOOK" ]; then
-    if [ -x "$POST_INSTALL_HOOK" ]; then
-        if "$POST_INSTALL_HOOK"; then
-            log_success "Post-install hook completed: $POST_INSTALL_HOOK"
-        else
-            log_warn "Post-install hook exited non-zero: $POST_INSTALL_HOOK"
-        fi
+    if bash -c "$POST_INSTALL_HOOK"; then
+        log_success "Post-install hook completed: $POST_INSTALL_HOOK"
     else
-        log_warn "SAFE_CRONTAB_POST_INSTALL_HOOK is set but not executable: $POST_INSTALL_HOOK"
+        log_warn "Post-install hook exited non-zero: $POST_INSTALL_HOOK"
     fi
 fi
 

@@ -130,17 +130,26 @@ sane default, so `safe-crontab <file>` works out of the box with no setup.
 
 | Variable                         | Default                   | Meaning                                                              |
 |-----------------------------------|----------------------------|------------------------------------------------------------------------|
-| `SAFE_CRONTAB_DIR`                | `~/.safe-crontab`          | Base directory holding `backups/` and the log file.                    |
+| `SAFE_CRONTAB_DIR`                | `~/.safe-crontab`          | Base directory holding `backups/` and the default log file location.   |
 | `SAFE_CRONTAB_KEEP`               | `50`                       | Number of backups to retain before older ones are pruned.              |
 | `SAFE_CRONTAB_SHRINK_PCT`         | `80`                       | Shrink guard threshold, as a percentage of the current line count.     |
 | `SAFE_CRONTAB_LOCK`               | `/tmp/safe-crontab.lock`   | Lock file path used to serialise installs.                             |
-| `SAFE_CRONTAB_POST_INSTALL_HOOK`  | (unset)                    | Optional executable run after a successful install.                    |
+| `SAFE_CRONTAB_LOG_FILE`           | `$SAFE_CRONTAB_DIR/safe-crontab.log` | Log file path. May point anywhere; its parent directory is created if missing. |
+| `SAFE_CRONTAB_POST_INSTALL_HOOK`  | (unset)                    | Optional command run via `bash -c` after a successful install; may contain arguments. |
 
 ## The post-install hook
 
-If `SAFE_CRONTAB_POST_INSTALL_HOOK` points to an executable file, that file
-is run once, with no arguments, immediately after a successful install and
-verification. This is the integration point for anything that watches
+If `SAFE_CRONTAB_POST_INSTALL_HOOK` is set, its value is executed once via
+`bash -c "$SAFE_CRONTAB_POST_INSTALL_HOOK"` immediately after a successful
+install and verification. Because it goes through `bash -c`, the value may
+be a bare executable path or a full command line with arguments, for
+example:
+
+```sh
+SAFE_CRONTAB_POST_INSTALL_HOOK="bash /path/to/watchdog.sh rebaseline"
+```
+
+This is the integration point for anything that watches
 crontab integrity independently of this tool, for example a separate
 watchdog that hashes the crontab periodically and alerts on unexpected
 changes: point it at a small script that re-baselines that watchdog's
@@ -148,9 +157,21 @@ stored hash, and the watchdog will not false-alarm on a change made
 correctly through safe-crontab.
 
 The hook's exit status is logged but does not affect the exit status of
-safe-crontab itself; a failing hook produces a warning, not a failed
-install (the crontab install has already succeeded and been verified by
-the time the hook runs).
+safe-crontab itself; a failing hook (including a hook command that does
+not exist, which `bash -c` reports as exit 127) produces a warning, never
+a rollback and never a failed install (the crontab install has already
+succeeded and been verified by the time the hook runs).
+
+**Migration note (hook contract change):** earlier versions required the
+hook value to be the path of an executable file, which was invoked
+directly with no arguments; a value that was not an executable file was
+skipped with a warning and the hook never ran. The value is now a command
+string run via `bash -c`, so it may carry arguments. A plain executable
+script path still works exactly as before, but the not-executable case
+changed: instead of being skipped, the value is now attempted and a
+non-zero result (for a missing command, `bash -c` reports exit 127) is
+logged as a warning. In both the old and new behaviour the install itself
+is unaffected either way.
 
 ## Exit codes
 

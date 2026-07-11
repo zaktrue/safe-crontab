@@ -237,6 +237,107 @@ else
     fail "fail-closed crontab -l error printed a clear reason"
 fi
 
+# =============================================================================
+# Test 7: SAFE_CRONTAB_LOG_FILE redirects logging away from the default
+# location, and its parent directory is created on demand.
+# =============================================================================
+sleep 1
+CUSTOM_LOG="$WORKDIR/custom-logs/redirected.log"
+DEFAULT_LOG="$SAFE_CRONTAB_DIR/safe-crontab.log"
+DEFAULT_LOG_SIZE_BEFORE=$(wc -c < "$DEFAULT_LOG" | tr -d ' ')
+printf '0 0 * * * /bin/true\n1 0 * * * /bin/true\n' > "$WORKDIR/test7.txt"
+
+set +e
+SAFE_CRONTAB_LOG_FILE="$CUSTOM_LOG" "$SCRIPT" "$WORKDIR/test7.txt" > "$WORKDIR/out7.log" 2>&1
+RC=$?
+set -e
+
+if [ "$RC" -eq 0 ]; then pass "install with SAFE_CRONTAB_LOG_FILE succeeds (exit 0)"; else
+    fail "install with SAFE_CRONTAB_LOG_FILE succeeds (exit 0, got $RC)"; cat "$WORKDIR/out7.log"
+fi
+
+if [ -f "$CUSTOM_LOG" ] && grep -q "safe-crontab install complete" "$CUSTOM_LOG"; then
+    pass "SAFE_CRONTAB_LOG_FILE received the install log (parent dir auto-created)"
+else
+    fail "SAFE_CRONTAB_LOG_FILE received the install log (parent dir auto-created)"
+fi
+
+DEFAULT_LOG_SIZE_AFTER=$(wc -c < "$DEFAULT_LOG" | tr -d ' ')
+if [ "$DEFAULT_LOG_SIZE_AFTER" -eq "$DEFAULT_LOG_SIZE_BEFORE" ]; then
+    pass "default log untouched when SAFE_CRONTAB_LOG_FILE is set"
+else
+    fail "default log untouched when SAFE_CRONTAB_LOG_FILE is set (before=$DEFAULT_LOG_SIZE_BEFORE after=$DEFAULT_LOG_SIZE_AFTER)"
+fi
+
+# =============================================================================
+# Test 8: post-install hook runs via bash -c, so the hook value may carry
+# arguments. The fake hook records its $1 to a marker file; the marker must
+# show the argument ("protect") actually arrived.
+# =============================================================================
+sleep 1
+HOOK_SCRIPT="$WORKDIR/fake_hook.sh"
+HOOK_MARKER="$WORKDIR/hook_marker"
+rm -f "$HOOK_MARKER"
+cat > "$HOOK_SCRIPT" <<'HOOK_EOF'
+#!/bin/bash
+# Fake post-install hook for smoke testing: record the first argument.
+echo "hook-ran arg1=${1:-<none>}" > "${HOOK_MARKER:?HOOK_MARKER not set}"
+HOOK_EOF
+chmod +x "$HOOK_SCRIPT"
+export HOOK_MARKER
+printf '0 0 * * * /bin/true\n1 0 * * * /bin/true\n2 0 * * * /bin/true\n' > "$WORKDIR/test8.txt"
+
+set +e
+SAFE_CRONTAB_POST_INSTALL_HOOK="bash $HOOK_SCRIPT protect" "$SCRIPT" "$WORKDIR/test8.txt" > "$WORKDIR/out8.log" 2>&1
+RC=$?
+set -e
+
+if [ "$RC" -eq 0 ]; then pass "install with an argument-carrying hook succeeds (exit 0)"; else
+    fail "install with an argument-carrying hook succeeds (exit 0, got $RC)"; cat "$WORKDIR/out8.log"
+fi
+
+if [ -f "$HOOK_MARKER" ] && grep -q "hook-ran arg1=protect" "$HOOK_MARKER"; then
+    pass "post-install hook fired and its 'protect' argument arrived as \$1"
+else
+    fail "post-install hook fired and its 'protect' argument arrived as \$1 (marker: $(cat "$HOOK_MARKER" 2>/dev/null || echo missing))"
+fi
+
+if grep -q "Post-install hook completed" "$WORKDIR/out8.log"; then
+    pass "post-install hook completion was logged"
+else
+    fail "post-install hook completion was logged"
+fi
+
+# =============================================================================
+# Test 9: legacy hook form still works: the hook value is a plain executable
+# script path with no arguments and no "bash" prefix, exactly what earlier
+# versions required. Under the bash -c contract this must keep working.
+# =============================================================================
+sleep 1
+rm -f "$HOOK_MARKER"
+printf '0 0 * * * /bin/true\n1 0 * * * /bin/true\n2 0 * * * /bin/true\n3 0 * * * /bin/true\n' > "$WORKDIR/test9.txt"
+
+set +e
+SAFE_CRONTAB_POST_INSTALL_HOOK="$HOOK_SCRIPT" "$SCRIPT" "$WORKDIR/test9.txt" > "$WORKDIR/out9.log" 2>&1
+RC=$?
+set -e
+
+if [ "$RC" -eq 0 ]; then pass "install with a legacy executable-path hook succeeds (exit 0)"; else
+    fail "install with a legacy executable-path hook succeeds (exit 0, got $RC)"; cat "$WORKDIR/out9.log"
+fi
+
+if [ -f "$HOOK_MARKER" ] && grep -q "hook-ran arg1=<none>" "$HOOK_MARKER"; then
+    pass "legacy executable-path hook fired with no arguments, as before"
+else
+    fail "legacy executable-path hook fired with no arguments, as before (marker: $(cat "$HOOK_MARKER" 2>/dev/null || echo missing))"
+fi
+
+if grep -q "Post-install hook completed" "$WORKDIR/out9.log"; then
+    pass "legacy executable-path hook completion was logged"
+else
+    fail "legacy executable-path hook completion was logged"
+fi
+
 echo ""
 echo "======================================"
 echo "Smoke test results: $PASS passed, $FAIL failed"
