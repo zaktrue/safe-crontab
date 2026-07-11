@@ -1,6 +1,6 @@
 #!/bin/bash
 # =============================================================================
-# safe-crontab — a guarded, drop-in replacement for `crontab <file>`
+# safe-crontab: a guarded, drop-in replacement for `crontab <file>`
 # =============================================================================
 # Born from a real incident: an automated agent ran a raw `crontab <file>`
 # where <file> had never been seeded from `crontab -l`, silently destroying
@@ -20,10 +20,11 @@
 #      `crontab -n` where the local cron implementation supports it. Not
 #      every cron provides -n; if it is missing, this step is skipped with
 #      a warning rather than failing the whole run.
-#   5. Installs, verifies the live crontab now matches the new file
-#      byte-for-byte, and (if configured) runs an external post-install
-#      hook so an independent crontab-integrity watchdog can re-baseline
-#      itself against the change you just made.
+#   5. Installs, then attempts to read the live crontab back and compares
+#      its hash against the new file as an advisory check (not a guarantee:
+#      see the verification note below), and (if configured) runs an
+#      external post-install hook so an independent crontab-integrity
+#      watchdog can re-baseline itself against the change you just made.
 #
 # Usage:
 #   safe-crontab <new-crontab-file> [--force-shrink]
@@ -121,15 +122,33 @@ fi
 log_info "Starting safe crontab install from: $NEW_FILE"
 
 # --- Step 1: backup current live crontab BEFORE any change --------------
+# Fail-closed: a `crontab -l` failure only means "no line count to compare
+# against" when it fails for the specific, well-known reason that there is
+# no crontab installed for this user yet (first install). Any other failure
+# (permissions, a broken cron daemon, a transient error, and so on) means we
+# genuinely do not know the current state, so the shrink guard below would
+# be blind. In that case we abort here rather than silently skip the guard;
+# nothing has been touched yet, so the live crontab (whatever it is) is
+# left exactly as it was.
 CURRENT_LINES=0
 BACKUP_FILE="$BACKUP_DIR/crontab_$(date +%Y%m%d_%H%M%S).bak"
-if crontab -l > "$BACKUP_FILE" 2>/dev/null; then
+CRONTAB_L_STDERR="/tmp/safe-crontab-l-stderr.$$"
+if crontab -l > "$BACKUP_FILE" 2>"$CRONTAB_L_STDERR"; then
     CURRENT_LINES=$(wc -l < "$BACKUP_FILE" | tr -d ' ')
     log_success "Current crontab backed up ($CURRENT_LINES lines): $BACKUP_FILE"
+    rm -f "$CRONTAB_L_STDERR"
 else
-    log_warn "No existing crontab (or crontab -l failed) — treating current line count as 0."
     rm -f "$BACKUP_FILE"
-    CURRENT_LINES=0
+    if grep -qi "no crontab" "$CRONTAB_L_STDERR" 2>/dev/null; then
+        log_warn "No existing crontab for this user (first install): treating current line count as 0."
+        CURRENT_LINES=0
+        rm -f "$CRONTAB_L_STDERR"
+    else
+        log_error "'crontab -l' failed for a reason other than 'no crontab for this user', so the current crontab state cannot be established. Refusing to proceed: the shrink guard cannot run blind. Live crontab is unchanged."
+        cat "$CRONTAB_L_STDERR" | tee -a "$LOG_FILE"
+        rm -f "$CRONTAB_L_STDERR"
+        exit 1
+    fi
 fi
 
 # Prune old backups, keep the newest KEEP_BACKUPS
@@ -161,7 +180,7 @@ if [ "$CURRENT_LINES" -gt 0 ]; then
         echo -e "${RED} Refusal threshold:     < $THRESHOLD lines (${SHRINK_THRESHOLD_PCT}% of current)${NC}"
         echo -e "${RED}${NC}"
         echo -e "${RED} If <file> was meant to ADD lines to the existing crontab, it must be${NC}"
-        echo -e "${RED} seeded from a fresh 'crontab -l' first — installing a fragment on its${NC}"
+        echo -e "${RED} seeded from a fresh 'crontab -l' first: installing a fragment on its${NC}"
         echo -e "${RED} own REPLACES the whole crontab, it does not append.${NC}"
         echo -e "${RED}${NC}"
         echo -e "${RED} If this shrink is genuinely intended, re-run with --force-shrink.${NC}"
@@ -184,9 +203,9 @@ set -e
 if [ "$SYNTAX_CHECK_RC" -eq 0 ]; then
     log_success "Syntax check passed ($NEW_LINES lines)."
 elif grep -qiE "invalid option|unrecognized option|unknown option|illegal option" "$SYNTAX_CHECK_OUTPUT" 2>/dev/null; then
-    log_warn "This cron implementation does not support 'crontab -n' (dry-run syntax check unavailable) — skipping this step."
+    log_warn "This cron implementation does not support 'crontab -n' (dry-run syntax check unavailable): skipping this step."
 else
-    log_error "Syntax check FAILED on $NEW_FILE — nothing was installed. Live crontab is unchanged."
+    log_error "Syntax check FAILED on $NEW_FILE. Nothing was installed. Live crontab is unchanged."
     cat "$SYNTAX_CHECK_OUTPUT" | tee -a "$LOG_FILE"
     rm -f "$SYNTAX_CHECK_OUTPUT"
     exit 1
@@ -195,20 +214,40 @@ rm -f "$SYNTAX_CHECK_OUTPUT"
 
 # --- Step 4: install --------------------------------------------------------
 if ! crontab "$NEW_FILE"; then
-    log_error "crontab install command failed. Live crontab state uncertain — restore with: crontab '$BACKUP_FILE'"
+    log_error "crontab install command failed. Live crontab state uncertain, restore with: crontab '$BACKUP_FILE'"
     exit 2
 fi
 
-# --- Step 5: verify ----------------------------------------------------------
-# "|| true" guards the case of installing a genuinely empty crontab: some
-# cron implementations then report "no crontab" (non-zero) from `crontab -l`
-# even though the install itself succeeded, which under pipefail would
-# otherwise abort the script here, after the install already happened.
-INSTALLED_HASH=$(crontab -l 2>/dev/null | sha256sum | cut -d' ' -f1) || true
+# --- Step 5: verify (advisory only, see README) ------------------------------
+# This step cannot CONFIRM the install matches the source file, it can only
+# warn when something looks off. Two distinct readback outcomes matter here:
+#   - `crontab -l` fails outright. This also covers installing a genuinely
+#     empty crontab, where some cron implementations then report "no
+#     crontab" (non-zero) even though the install itself succeeded. Either
+#     way there is nothing to hash, so we just note that verification could
+#     not run rather than claiming a mismatch.
+#   - `crontab -l` succeeds but the hash differs from the source file. Some
+#     cron implementations rewrite whitespace, blank lines or comments when
+#     they store a crontab, so this does not necessarily mean anything is
+#     wrong; it is reported as a warning, never as a failure, and the
+#     install is not rolled back.
+READBACK_FILE="/tmp/safe-crontab-readback.$$"
+set +e
+crontab -l > "$READBACK_FILE" 2>/dev/null
+READBACK_RC=$?
+set -e
 NEW_FILE_HASH=$(sha256sum < "$NEW_FILE" | cut -d' ' -f1)
-if [ "$INSTALLED_HASH" != "$NEW_FILE_HASH" ]; then
-    log_warn "Installed crontab hash does not byte-match the source file hash (trailing-newline differences are common and harmless) — verify manually with 'crontab -l' if in doubt."
+
+if [ "$READBACK_RC" -ne 0 ]; then
+    INSTALLED_HASH="unavailable"
+    log_warn "Could not read back the installed crontab with 'crontab -l' to verify it. The install command itself reported success; this is just the advisory verification step being unable to run. Check manually with 'crontab -l' if in doubt."
+else
+    INSTALLED_HASH=$(sha256sum < "$READBACK_FILE" | cut -d' ' -f1)
+    if [ "$INSTALLED_HASH" != "$NEW_FILE_HASH" ]; then
+        log_warn "Installed crontab hash does not byte-match the source file hash. This is advisory, not a failure: some cron implementations rewrite whitespace, blank lines or comments when storing a crontab, so a mismatch here does not necessarily mean the install is wrong. Verify manually with 'crontab -l' if in doubt."
+    fi
 fi
+rm -f "$READBACK_FILE"
 log_success "Crontab installed: $NEW_LINES lines, hash $INSTALLED_HASH"
 
 # --- Step 6: optional post-install hook --------------------------------------

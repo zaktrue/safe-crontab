@@ -41,22 +41,50 @@ Running `safe-crontab <file>` performs five steps, in order:
    363-line crontab being replaced by a handful of lines is precisely the
    shape of an accidental full replacement rather than a deliberate edit.
    The guard can be bypassed with `--force-shrink` when a large deliberate
-   removal is genuinely intended.
+   removal is genuinely intended. This step needs a reliable current line
+   count to work from, so it is fail-closed: if `crontab -l` cannot be read
+   for any reason other than "there is no crontab installed for this user
+   yet" (the normal first-install case, where the current count is simply
+   treated as zero), safe-crontab aborts rather than silently skipping the
+   guard. Nothing is installed and the live crontab is left untouched.
 4. **Syntax check.** Where the local `crontab` implementation supports a
    dry-run flag (`crontab -n`), the new file is checked for syntax errors
    before anything is installed. Not every cron implementation supports
    this flag; where it is missing, the step is skipped with a warning
    rather than failing the run.
-5. **Install and verify.** The new file is installed with `crontab`, then
-   the freshly installed crontab is read back and hashed to confirm it
-   matches the source file. If an optional post-install hook is configured,
-   it runs at this point (see below).
+5. **Install and verify.** The new file is installed with `crontab`. safe-crontab
+   then attempts to read the crontab back with `crontab -l` and compares its
+   hash against the source file, but this check is advisory only, not a
+   confirmation that the install matches (see "Verification is advisory"
+   below for why). If an optional post-install hook is configured, it runs
+   at this point (see below).
 
-If step 2 or 3 rejects the install, the live crontab is left completely
+If step 3 or 4 rejects the install, the live crontab is left completely
 untouched and the backup taken in step 2 is available for reference. If the
 `crontab` command itself fails during install (step 5), the script exits
 with a distinct error code and prints the exact command to restore from the
 just-taken backup.
+
+### Verification is advisory, not a guarantee
+
+Step 5 reads the crontab back after installing it and compares its hash
+against the source file, but a mismatch is only ever logged as a warning,
+never treated as a failure, and a match is never treated as proof either.
+There are two reasons for this:
+
+- Some cron implementations rewrite whitespace, blank lines or comments
+  when they store a crontab. The install can be entirely correct and the
+  hash can still differ from the source file, so treating a mismatch as an
+  error would produce false alarms on those systems.
+- The readback itself can fail (for example if `crontab -l` errors out even
+  though the preceding `crontab <file>` install succeeded). When that
+  happens there is nothing to hash at all, so safe-crontab says so plainly
+  rather than pretending it confirmed anything.
+
+In short: by the time step 5 runs, the install has already happened via
+`crontab` in step 4. Verification is a best-effort sanity check on top of
+that, not a gate the install has to pass. If you need certainty, run
+`crontab -l` yourself after safe-crontab finishes.
 
 ## Install
 
@@ -68,7 +96,7 @@ chmod +x /usr/local/bin/safe-crontab
 ```
 
 No other files are required. The script is a single self-contained bash
-file with no non-standard dependencies.
+file; see "Requirements" below for what it expects to find on the system.
 
 ## Usage
 
@@ -88,6 +116,8 @@ safe-crontab <new-crontab-file> [--force-shrink]
 `--force-shrink` bypasses the shrink guard for a deliberate large removal.
 Everything else about the install (backup, syntax check, verify) still
 happens.
+
+`-h` / `--help` prints usage information and exits.
 
 ## Configuration
 
@@ -128,12 +158,24 @@ the time the hook runs).
 
 ## Requirements
 
+This is a Linux-first tool, built and tested against a GNU userland. It
+requires:
+
 - `bash`
-- `flock`
+- `flock` (from util-linux)
+- `sha256sum` (from GNU coreutils)
+- GNU `xargs`, specifically the `-r` / `--no-run-if-empty` flag used when
+  pruning old backups
 - A standard `crontab` command (`-l`, plain install from a file). `crontab
   -n` is used when available but is not required.
 
-No other tools, packages or languages are needed.
+These are not exotic packages, they are standard on essentially any Linux
+distribution, but they are not a universal baseline: macOS and the BSDs do
+not ship `flock` by default, and their `xargs` and `sha256sum` equivalents
+differ (macOS has `shasum -a 256` instead of `sha256sum`, and no built-in
+`-r` equivalent for `xargs` is needed there because BSD `xargs` does not run
+the command on empty input by default). Running safe-crontab on macOS or a
+BSD would need those adaptations first; it has not been tested there.
 
 ## Why not just be careful
 
