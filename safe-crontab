@@ -131,10 +131,12 @@ log_info "Starting safe crontab install from: $NEW_FILE"
 # nothing has been touched yet, so the live crontab (whatever it is) is
 # left exactly as it was.
 CURRENT_LINES=0
+BACKUP_TAKEN=0
 BACKUP_FILE="$BACKUP_DIR/crontab_$(date +%Y%m%d_%H%M%S).bak"
 CRONTAB_L_STDERR="/tmp/safe-crontab-l-stderr.$$"
 if crontab -l > "$BACKUP_FILE" 2>"$CRONTAB_L_STDERR"; then
     CURRENT_LINES=$(wc -l < "$BACKUP_FILE" | tr -d ' ')
+    BACKUP_TAKEN=1
     log_success "Current crontab backed up ($CURRENT_LINES lines): $BACKUP_FILE"
     rm -f "$CRONTAB_L_STDERR"
 else
@@ -213,8 +215,15 @@ fi
 rm -f "$SYNTAX_CHECK_OUTPUT"
 
 # --- Step 4: install --------------------------------------------------------
+# The restore hint only mentions the backup file when one was actually
+# written: on a first install (no pre-existing crontab) there is no backup
+# and nothing to restore to.
 if ! crontab "$NEW_FILE"; then
-    log_error "crontab install command failed. Live crontab state uncertain, restore with: crontab '$BACKUP_FILE'"
+    if [ "$BACKUP_TAKEN" -eq 1 ]; then
+        log_error "crontab install command failed. Live crontab state uncertain, restore with: crontab '$BACKUP_FILE'"
+    else
+        log_error "crontab install command failed. Live crontab state uncertain (no backup exists: there was no crontab before this run)."
+    fi
     exit 2
 fi
 
@@ -263,5 +272,9 @@ if [ -n "$POST_INSTALL_HOOK" ]; then
     fi
 fi
 
-log_success "safe-crontab install complete. Backup: $BACKUP_FILE"
+if [ "$BACKUP_TAKEN" -eq 1 ]; then
+    log_success "safe-crontab install complete. Backup: $BACKUP_FILE"
+else
+    log_success "safe-crontab install complete. No backup was taken (there was no crontab before this run)."
+fi
 exit 0

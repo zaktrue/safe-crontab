@@ -105,6 +105,14 @@ else
     fail "first-ever install content matches source file"
 fi
 
+# No backup exists on a first install, so the completion message must say
+# so rather than pointing at a backup file that was never written.
+if grep -q "No backup was taken" "$WORKDIR/out1.log" && ! grep -q "install complete. Backup:" "$WORKDIR/out1.log"; then
+    pass "first-ever install completion message does not claim a backup"
+else
+    fail "first-ever install completion message does not claim a backup"
+fi
+
 # =============================================================================
 # Test 2: normal replace succeeds and creates a backup
 # =============================================================================

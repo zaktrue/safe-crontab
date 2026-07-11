@@ -81,9 +81,9 @@ There are two reasons for this:
   happens there is nothing to hash at all, so safe-crontab says so plainly
   rather than pretending it confirmed anything.
 
-In short: by the time step 5 runs, the install has already happened via
-`crontab` in step 4. Verification is a best-effort sanity check on top of
-that, not a gate the install has to pass. If you need certainty, run
+In short: within step 5, the install has already happened by the time the
+read-back check runs. Verification is a best-effort sanity check on top of
+the install, not a gate the install has to pass. If you need certainty, run
 `crontab -l` yourself after safe-crontab finishes.
 
 ## Install
