@@ -1,0 +1,161 @@
+# safe-crontab
+
+A guarded, drop-in replacement for `crontab <file>`, built for humans and
+for unattended automation and AI agents that manage cron jobs.
+
+Plain `crontab <file>` has no guard rails: it replaces the entire crontab in
+one shot, takes no backup, and gives no warning if the new file happens to
+be much smaller than what it is replacing. That is exactly how crontabs get
+wiped by accident. safe-crontab wraps the same install with a backup, a
+shrink guard, a syntax check, and a verification step, and refuses to
+proceed when something looks wrong.
+
+## Origin story
+
+This tool exists because of a real incident. An automated agent needed to
+add a couple of lines to a crontab, so it wrote a small file containing just
+those new lines and ran `crontab <file>` on it. The file had never been
+seeded from `crontab -l` first, so instead of adding to the existing
+schedule it replaced the whole thing: every previously scheduled job,
+363 lines of them, was gone in one command. There was no warning, no
+confirmation prompt and no backup taken by `crontab` itself.
+
+The wipe was recovered from an independent backup that happened to exist
+for unrelated reasons, but the whole incident should never have been
+possible. The tool was written the next day with one goal: make that
+specific mistake, and the general class of mistake it belongs to, get
+refused before it happens rather than cleaned up after.
+
+## How it works
+
+Running `safe-crontab <file>` performs five steps, in order:
+
+1. **Lock.** The whole operation is serialised with `flock`, so two installs
+   started at the same time cannot race each other.
+2. **Backup.** The current live crontab is backed up to a timestamped file
+   before anything else happens. Old backups beyond a configurable count are
+   pruned afterwards, oldest first.
+3. **Shrink guard.** If the new file has fewer lines than a configurable
+   percentage of the current crontab's line count, the install is refused.
+   This is the exact check that would have caught the incident above: a
+   363-line crontab being replaced by a handful of lines is precisely the
+   shape of an accidental full replacement rather than a deliberate edit.
+   The guard can be bypassed with `--force-shrink` when a large deliberate
+   removal is genuinely intended.
+4. **Syntax check.** Where the local `crontab` implementation supports a
+   dry-run flag (`crontab -n`), the new file is checked for syntax errors
+   before anything is installed. Not every cron implementation supports
+   this flag; where it is missing, the step is skipped with a warning
+   rather than failing the run.
+5. **Install and verify.** The new file is installed with `crontab`, then
+   the freshly installed crontab is read back and hashed to confirm it
+   matches the source file. If an optional post-install hook is configured,
+   it runs at this point (see below).
+
+If step 2 or 3 rejects the install, the live crontab is left completely
+untouched and the backup taken in step 2 is available for reference. If the
+`crontab` command itself fails during install (step 5), the script exits
+with a distinct error code and prints the exact command to restore from the
+just-taken backup.
+
+## Install
+
+Copy the script somewhere on your `PATH` and make it executable:
+
+```sh
+cp safe-crontab /usr/local/bin/safe-crontab
+chmod +x /usr/local/bin/safe-crontab
+```
+
+No other files are required. The script is a single self-contained bash
+file with no non-standard dependencies.
+
+## Usage
+
+```sh
+# Always start from the current crontab if you are adding to it, not
+# replacing it outright:
+crontab -l > my-crontab
+$EDITOR my-crontab
+
+safe-crontab my-crontab
+```
+
+```sh
+safe-crontab <new-crontab-file> [--force-shrink]
+```
+
+`--force-shrink` bypasses the shrink guard for a deliberate large removal.
+Everything else about the install (backup, syntax check, verify) still
+happens.
+
+## Configuration
+
+All configuration is via environment variables. Every one of them has a
+sane default, so `safe-crontab <file>` works out of the box with no setup.
+
+| Variable                         | Default                   | Meaning                                                              |
+|-----------------------------------|----------------------------|------------------------------------------------------------------------|
+| `SAFE_CRONTAB_DIR`                | `~/.safe-crontab`          | Base directory holding `backups/` and the log file.                    |
+| `SAFE_CRONTAB_KEEP`               | `50`                       | Number of backups to retain before older ones are pruned.              |
+| `SAFE_CRONTAB_SHRINK_PCT`         | `80`                       | Shrink guard threshold, as a percentage of the current line count.     |
+| `SAFE_CRONTAB_LOCK`               | `/tmp/safe-crontab.lock`   | Lock file path used to serialise installs.                             |
+| `SAFE_CRONTAB_POST_INSTALL_HOOK`  | (unset)                    | Optional executable run after a successful install.                    |
+
+## The post-install hook
+
+If `SAFE_CRONTAB_POST_INSTALL_HOOK` points to an executable file, that file
+is run once, with no arguments, immediately after a successful install and
+verification. This is the integration point for anything that watches
+crontab integrity independently of this tool, for example a separate
+watchdog that hashes the crontab periodically and alerts on unexpected
+changes: point it at a small script that re-baselines that watchdog's
+stored hash, and the watchdog will not false-alarm on a change made
+correctly through safe-crontab.
+
+The hook's exit status is logged but does not affect the exit status of
+safe-crontab itself; a failing hook produces a warning, not a failed
+install (the crontab install has already succeeded and been verified by
+the time the hook runs).
+
+## Exit codes
+
+| Code | Meaning                                                                 |
+|------|--------------------------------------------------------------------------|
+| `0`  | Success.                                                                 |
+| `1`  | Refused: bad usage, missing file, shrink guard tripped, or a syntax check failure. Nothing was installed. |
+| `2`  | Internal error after the backup was taken (the `crontab` install command itself failed). The live crontab state is uncertain; restore from the backup path printed in the error message. |
+
+## Requirements
+
+- `bash`
+- `flock`
+- A standard `crontab` command (`-l`, plain install from a file). `crontab
+  -n` is used when available but is not required.
+
+No other tools, packages or languages are needed.
+
+## Why not just be careful
+
+"Be careful" is not a control, it is a hope, and it does not scale to
+automation. A human operator can be careful once and distracted the next
+time; an AI agent or a script has no notion of caution at all beyond
+whatever guard rails are actually enforced in the code path it calls. If an
+agent is going to run `crontab` on your behalf, unattended, it will
+eventually do so with a file that was not seeded from the current schedule,
+under time pressure, in a batch of other changes, or as a result of a
+subtly wrong prompt. The failure mode described above did not happen
+because anyone was careless in the ordinary sense: it happened because the
+tool being used had no way to notice that a full replacement was about to
+destroy nearly everything.
+
+safe-crontab does not require the caller, human or automated, to remember
+to be careful. It backs up before touching anything, and it refuses the
+specific shape of mistake that causes catastrophic, silent data loss,
+regardless of how the mistake came about. That is the right place to put
+the safety: in the tool that has the information to check, not in the
+judgement of whoever happens to be calling it that day.
+
+## License
+
+MIT. See `LICENSE`.
